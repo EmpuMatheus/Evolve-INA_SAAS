@@ -1,24 +1,18 @@
 import { useQuery } from '@tanstack/react-query'
 import { dashboardService } from '@/features/dashboard/services/dashboard.service'
+import type { DashboardPeriod } from '@/features/dashboard/types/dashboard'
 
-export const useDashboardSummary = () => {
+export const useRealtimeSummary = () => {
   return useQuery({
-    queryKey: ['dashboard', 'summary'],
-    queryFn: dashboardService.getSummary,
+    queryKey: ['dashboard', 'realtime'],
+    queryFn: dashboardService.getRealtimeSummary,
   })
 }
 
-export const useSalesTrend = () => {
+export const usePeriodAnalytics = (period: DashboardPeriod) => {
   return useQuery({
-    queryKey: ['dashboard', 'sales-trend'],
-    queryFn: dashboardService.getSalesTrend,
-  })
-}
-
-export const useStockMovement = () => {
-  return useQuery({
-    queryKey: ['dashboard', 'stock-movement'],
-    queryFn: dashboardService.getStockMovement,
+    queryKey: ['dashboard', 'period', period.year, period.month],
+    queryFn: () => dashboardService.getPeriodAnalytics(period),
   })
 }
 
@@ -29,22 +23,16 @@ export const useLowStock = () => {
   })
 }
 
-export const useDashboard = () => {
-  const summary = useDashboardSummary()
-  const salesTrend = useSalesTrend()
-  const stockMovement = useStockMovement()
+export const useDashboard = (period: DashboardPeriod) => {
+  const realtimeSummary = useRealtimeSummary()
+  const analytics = usePeriodAnalytics(period)
   const lowStock = useLowStock()
 
-  const isError =
-    summary.isError || salesTrend.isError || stockMovement.isError || lowStock.isError
+  const isError = realtimeSummary.isError || analytics.isError || lowStock.isError
+  const isLoading = realtimeSummary.isLoading || analytics.isLoading
 
   const refetchAll = () =>
-    Promise.all([
-      summary.refetch(),
-      salesTrend.refetch(),
-      stockMovement.refetch(),
-      lowStock.refetch(),
-    ])
+    Promise.all([realtimeSummary.refetch(), analytics.refetch(), lowStock.refetch()])
 
-  return { summary, salesTrend, stockMovement, lowStock, isError, refetchAll }
+  return { realtimeSummary, analytics, lowStock, isError, isLoading, refetchAll }
 }

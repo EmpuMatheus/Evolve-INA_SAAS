@@ -37,7 +37,7 @@ export const LowStockProducts = ({ data, isLoading, isError, onRetry }: LowStock
     <div className="rounded-[16px] border border-border bg-[var(--card)] p-6 shadow-sm">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-medium">Low Stock Products</h3>
-        {!isLoading && !isError && items.length > LOW_STOCK_LIMIT && (
+        {!isLoading && !isError && (
           <Button variant="ghost" size="sm" onClick={() => navigate('/inventory')}>
             Lihat Semua
           </Button>

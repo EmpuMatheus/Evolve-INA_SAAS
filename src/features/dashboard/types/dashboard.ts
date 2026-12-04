@@ -1,9 +1,12 @@
-export interface DashboardSummary {
+export interface DashboardPeriod {
+  year: number
+  month: number
+}
+
+export interface DashboardRealtimeSummary {
   totalProducts: number
   totalStock: number
   inventoryValue: number
-  todaySales: number
-  monthlySales: number
 }
 
 export interface SalesTrendPoint {
@@ -17,6 +20,32 @@ export interface StockMovementPoint {
   label: string
   stockIn: number
   stockOut: number
+  adjustment: number
+}
+
+export interface BestSellingProduct {
+  variantId: string
+  productName: string
+  sku: string
+  qty: number
+  revenue: number
+}
+
+export interface PaymentMethodSummary {
+  method: string
+  amount: number
+  count: number
+}
+
+export interface DashboardAnalytics {
+  totalRevenue: number
+  totalDiscount: number
+  totalTransactions: number
+  averageTransactionValue: number
+  trend: SalesTrendPoint[]
+  stockMovement: StockMovementPoint[]
+  bestSelling: BestSellingProduct[]
+  paymentMethods: PaymentMethodSummary[]
 }
 
 export interface LowStockProduct {

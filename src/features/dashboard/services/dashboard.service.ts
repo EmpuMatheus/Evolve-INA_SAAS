@@ -1,24 +1,15 @@
 import { supabase } from '@/lib/supabase'
 import type {
-  DashboardSummary,
+  DashboardAnalytics,
+  DashboardPeriod,
+  DashboardRealtimeSummary,
+  BestSellingProduct,
+  PaymentMethodSummary,
   SalesTrendPoint,
   StockMovementPoint,
   LowStockProduct,
 } from '@/features/dashboard/types/dashboard'
-import {
-  addDays,
-  jakartaDateString,
-  jakartaDayLabel,
-  jakartaStartOfDay,
-  jakartaStartOfMonth,
-  jakartaYearMonth,
-  lastNDates,
-} from '@/features/dashboard/lib/date'
-
-interface SaleRow {
-  grand_total: number
-  transaction_date: string
-}
+import { jakartaMonthRange } from '@/features/dashboard/lib/date'
 
 interface CostRow {
   product_variants:
@@ -45,33 +36,51 @@ interface LowStockRow {
     | null
 }
 
-const earliest = (a: Date, b: Date): Date => (a.getTime() <= b.getTime() ? a : b)
+interface RawTrendPoint {
+  date: string
+  total: number | string
+}
 
-const salesWindowStart = (now: Date = new Date()): Date =>
-  earliest(jakartaStartOfMonth(now), addDays(jakartaStartOfDay(now), -6))
+interface RawMovementPoint {
+  date: string
+  stockIn: number | string
+  stockOut: number | string
+  adjustment: number | string
+}
 
-const fetchSalesSince = async (iso: string): Promise<SaleRow[]> => {
-  const { data, error } = await supabase
-    .from('sales')
-    .select('grand_total, transaction_date')
-    .is('voided_at', null)
-    .is('deleted_at', null)
-    .gte('transaction_date', iso)
+interface RawBestSelling {
+  variantId: string
+  productName: string
+  sku: string
+  qty: number | string
+  revenue: number | string
+}
 
-  if (error) throw new Error(error.message)
-  return (data ?? []) as unknown as SaleRow[]
+interface RawPaymentMethod {
+  method: string
+  amount: number | string
+  count: number | string
+}
+
+interface RawDashboardPeriod {
+  totalRevenue: number | string
+  totalDiscount: number | string
+  totalTransactions: number | string
+  averageTransactionValue: number | string
+  trend: RawTrendPoint[] | null
+  stockMovement: RawMovementPoint[] | null
+  bestSelling: RawBestSelling[] | null
+  paymentMethods: RawPaymentMethod[] | null
 }
 
 const first = <T>(value: T | T[] | null | undefined): T | null =>
   Array.isArray(value) ? (value[0] ?? null) : (value ?? null)
 
-export const dashboardService = {
-  getSummary: async (): Promise<DashboardSummary> => {
-    const now = new Date()
-    const todayYmd = jakartaDateString(now)
-    const monthPrefix = jakartaYearMonth(todayYmd)
+const dayLabel = (ymd: string): string => String(Number(ymd.slice(8, 10)))
 
-    const [productRes, itemsRes, sales] = await Promise.all([
+export const dashboardService = {
+  getRealtimeSummary: async (): Promise<DashboardRealtimeSummary> => {
+    const [productRes, itemsRes] = await Promise.all([
       supabase
         .from('product_variants')
         .select('id', { count: 'exact', head: true })
@@ -82,97 +91,74 @@ export const dashboardService = {
         .select('product_variant_id, product_variants!inner(cost_price)')
         .eq('status', 'AVAILABLE')
         .is('deleted_at', null),
-      fetchSalesSince(salesWindowStart(now).toISOString()),
     ])
 
     if (productRes.error) throw new Error(productRes.error.message)
     if (itemsRes.error) throw new Error(itemsRes.error.message)
 
     const availableRows = (itemsRes.data ?? []) as unknown as CostRow[]
-
-    const totalStock = availableRows.length
     const inventoryValue = availableRows.reduce((sum, row) => {
       const variant = first(row.product_variants)
       return sum + Number(variant?.cost_price ?? 0)
     }, 0)
 
-    let todaySales = 0
-    let monthlySales = 0
-    for (const sale of sales) {
-      const ymd = jakartaDateString(new Date(sale.transaction_date))
-      const total = Number(sale.grand_total) || 0
-      if (ymd === todayYmd) todaySales += total
-      if (jakartaYearMonth(ymd) === monthPrefix) monthlySales += total
-    }
-
     return {
       totalProducts: productRes.count ?? 0,
-      totalStock,
+      totalStock: availableRows.length,
       inventoryValue,
-      todaySales,
-      monthlySales,
     }
   },
 
-  getSalesTrend: async (): Promise<SalesTrendPoint[]> => {
-    const dates = lastNDates(7)
-    const totals = new Map<string, number>(dates.map((date) => [date, 0]))
+  getPeriodAnalytics: async (period: DashboardPeriod): Promise<DashboardAnalytics> => {
+    const { start, end } = jakartaMonthRange(period.year, period.month)
 
-    const sales = await fetchSalesSince(salesWindowStart().toISOString())
-
-    for (const sale of sales) {
-      const ymd = jakartaDateString(new Date(sale.transaction_date))
-      if (!totals.has(ymd)) continue
-      totals.set(ymd, (totals.get(ymd) ?? 0) + (Number(sale.grand_total) || 0))
-    }
-
-    return dates.map((date) => ({
-      date,
-      label: jakartaDayLabel(date),
-      total: totals.get(date) ?? 0,
-    }))
-  },
-
-  getStockMovement: async (): Promise<StockMovementPoint[]> => {
-    const dates = lastNDates(7)
-    const buckets = new Map<string, { stockIn: number; stockOut: number }>(
-      dates.map((date) => [date, { stockIn: 0, stockOut: 0 }])
-    )
-
-    const start = addDays(jakartaStartOfDay(), -6)
-
-    const { data, error } = await supabase
-      .from('inventory_transactions')
-      .select('transaction_type, qty_change, created_at')
-      .is('deleted_at', null)
-      .gte('created_at', start.toISOString())
+    const { data, error } = await supabase.rpc('get_dashboard_period', {
+      p_start: start.toISOString(),
+      p_end: end.toISOString(),
+    })
 
     if (error) throw new Error(error.message)
 
-    const rows = (data ?? []) as unknown as {
-      transaction_type: string
-      qty_change: number
-      created_at: string
-    }[]
+    const row = (data ?? {}) as RawDashboardPeriod
 
-    for (const row of rows) {
-      const ymd = jakartaDateString(new Date(row.created_at))
-      const bucket = buckets.get(ymd)
-      if (!bucket) continue
-      const qty = Number(row.qty_change) || 0
-      if (qty >= 0) bucket.stockIn += qty
-      else bucket.stockOut += Math.abs(qty)
+    const trend: SalesTrendPoint[] = (row.trend ?? []).map((point) => ({
+      date: point.date,
+      label: dayLabel(point.date),
+      total: Number(point.total) || 0,
+    }))
+
+    const stockMovement: StockMovementPoint[] = (row.stockMovement ?? []).map((point) => ({
+      date: point.date,
+      label: dayLabel(point.date),
+      stockIn: Number(point.stockIn) || 0,
+      stockOut: Number(point.stockOut) || 0,
+      adjustment: Number(point.adjustment) || 0,
+    }))
+
+    const bestSelling: BestSellingProduct[] = (row.bestSelling ?? []).map((item) => ({
+      variantId: item.variantId,
+      productName: item.productName,
+      sku: item.sku,
+      qty: Number(item.qty) || 0,
+      revenue: Number(item.revenue) || 0,
+    }))
+
+    const paymentMethods: PaymentMethodSummary[] = (row.paymentMethods ?? []).map((item) => ({
+      method: item.method,
+      amount: Number(item.amount) || 0,
+      count: Number(item.count) || 0,
+    }))
+
+    return {
+      totalRevenue: Number(row.totalRevenue) || 0,
+      totalDiscount: Number(row.totalDiscount) || 0,
+      totalTransactions: Number(row.totalTransactions) || 0,
+      averageTransactionValue: Number(row.averageTransactionValue) || 0,
+      trend,
+      stockMovement,
+      bestSelling,
+      paymentMethods,
     }
-
-    return dates.map((date) => {
-      const bucket = buckets.get(date) ?? { stockIn: 0, stockOut: 0 }
-      return {
-        date,
-        label: jakartaDayLabel(date),
-        stockIn: bucket.stockIn,
-        stockOut: bucket.stockOut,
-      }
-    })
   },
 
   getLowStock: async (): Promise<LowStockProduct[]> => {

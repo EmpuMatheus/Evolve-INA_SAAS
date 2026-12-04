@@ -5,33 +5,44 @@ import type { StockMovementPoint } from '@/features/dashboard/types/dashboard'
 
 interface StockMovementChartProps {
   data: StockMovementPoint[] | undefined
+  periodLabel: string
   isLoading: boolean
   isError: boolean
 }
 
 const HEIGHT = 256
-const PAD = { top: 16, right: 12, bottom: 48, left: 44 }
+const PAD = { top: 16, right: 12, bottom: 40, left: 44 }
 
 const formatAxis = (value: number): string => {
   if (value >= 1_000) return `${(value / 1_000).toLocaleString('id-ID', { maximumFractionDigits: 1 })}rb`
   return String(Math.round(value))
 }
 
-export const StockMovementChart = ({ data, isLoading, isError }: StockMovementChartProps) => {
+export const StockMovementChart = ({ data, periodLabel, isLoading, isError }: StockMovementChartProps) => {
   const { ref, width } = useElementWidth()
-  const [hover, setHover] = useState<{ x: number; y: number; label: string; date: string; stockIn: number; stockOut: number } | null>(null)
+  const [hover, setHover] = useState<{
+    x: number
+    y: number
+    date: string
+    stockIn: number
+    stockOut: number
+    adjustment: number
+  } | null>(null)
 
   const points = data ?? []
-  const hasData = points.some((point) => point.stockIn > 0 || point.stockOut > 0)
+  const hasData = points.some(
+    (point) => point.stockIn > 0 || point.stockOut > 0 || point.adjustment > 0
+  )
 
   const renderBody = () => {
     if (isLoading) {
       return (
         <div className="flex h-full items-end gap-4 px-2">
-          {Array.from({ length: 7 }).map((_, index) => (
+          {Array.from({ length: 10 }).map((_, index) => (
             <div key={index} className="flex flex-1 items-end gap-1">
-              <div className="flex-1 animate-pulse rounded-t-[6px] bg-muted" style={{ height: `${35 + (index % 3) * 15}%` }} />
-              <div className="flex-1 animate-pulse rounded-t-[6px] bg-muted" style={{ height: `${20 + (index % 4) * 10}%` }} />
+              <div className="flex-1 animate-pulse rounded-t-[6px] bg-muted" style={{ height: `${25 + (index % 3) * 12}%` }} />
+              <div className="flex-1 animate-pulse rounded-t-[6px] bg-muted" style={{ height: `${15 + (index % 4) * 8}%` }} />
+              <div className="flex-1 animate-pulse rounded-t-[6px] bg-muted" style={{ height: `${10 + (index % 2) * 6}%` }} />
             </div>
           ))}
         </div>
@@ -48,19 +59,25 @@ export const StockMovementChart = ({ data, isLoading, isError }: StockMovementCh
 
     if (!hasData) {
       return (
-        <div className="flex h-full items-center justify-center">
+        <div className="flex h-full flex-col items-center justify-center gap-1">
           <p className="text-sm text-muted-foreground">Belum ada pergerakan stok</p>
+          <p className="text-xs text-muted-foreground">{periodLabel}</p>
         </div>
       )
     }
 
     const chartWidth = width || 600
-    const max = Math.max(...points.flatMap((point) => [point.stockIn, point.stockOut]), 1)
+    const max = Math.max(
+      ...points.flatMap((point) => [point.stockIn, point.stockOut, point.adjustment]),
+      1
+    )
     const plotWidth = Math.max(chartWidth - PAD.left - PAD.right, 10)
     const plotHeight = HEIGHT - PAD.top - PAD.bottom
     const slot = plotWidth / points.length
-    const barWidth = Math.min(slot * 0.28, 22)
+    const gap = 1
+    const barWidth = Math.min((slot - gap * 2) / 3, 14)
     const baseline = PAD.top + plotHeight
+    const labelStep = Math.max(1, Math.ceil(points.length / 12))
     const gridlines = [0, 0.25, 0.5, 0.75, 1]
 
     return (
@@ -94,28 +111,43 @@ export const StockMovementChart = ({ data, isLoading, isError }: StockMovementCh
           {points.map((point, index) => {
             const slotX = PAD.left + slot * index
             const center = slotX + slot / 2
+            const groupWidth = barWidth * 3 + gap * 2
+            const startX = center - groupWidth / 2
+
             const inHeight = (point.stockIn / max) * plotHeight
             const outHeight = (point.stockOut / max) * plotHeight
-            const topY = baseline - Math.max(inHeight, outHeight)
+            const adjHeight = (point.adjustment / max) * plotHeight
+            const topY = baseline - Math.max(inHeight, outHeight, adjHeight)
+
+            const bars = [
+              { x: startX, height: inHeight, value: point.stockIn, fill: 'var(--color-success)' },
+              {
+                x: startX + barWidth + gap,
+                height: outHeight,
+                value: point.stockOut,
+                fill: 'var(--color-danger)',
+              },
+              {
+                x: startX + (barWidth + gap) * 2,
+                height: adjHeight,
+                value: point.adjustment,
+                fill: 'var(--color-warning)',
+              },
+            ]
 
             return (
               <g key={point.date}>
-                <rect
-                  x={center - barWidth - 1}
-                  y={baseline - inHeight}
-                  width={barWidth}
-                  height={Math.max(inHeight, point.stockIn > 0 ? 2 : 0)}
-                  rx={4}
-                  fill="var(--color-success)"
-                />
-                <rect
-                  x={center + 1}
-                  y={baseline - outHeight}
-                  width={barWidth}
-                  height={Math.max(outHeight, point.stockOut > 0 ? 2 : 0)}
-                  rx={4}
-                  fill="var(--color-danger)"
-                />
+                {bars.map((bar) => (
+                  <rect
+                    key={bar.fill}
+                    x={bar.x}
+                    y={baseline - bar.height}
+                    width={barWidth}
+                    height={Math.max(bar.height, bar.value > 0 ? 2 : 0)}
+                    rx={3}
+                    fill={bar.fill}
+                  />
+                ))}
                 <rect
                   x={slotX}
                   y={PAD.top}
@@ -126,32 +158,25 @@ export const StockMovementChart = ({ data, isLoading, isError }: StockMovementCh
                     setHover({
                       x: center,
                       y: topY,
-                      label: point.label,
                       date: point.date,
                       stockIn: point.stockIn,
                       stockOut: point.stockOut,
+                      adjustment: point.adjustment,
                     })
                   }
                   onMouseLeave={() => setHover(null)}
                 />
-                <text
-                  x={center}
-                  y={baseline + 18}
-                  textAnchor="middle"
-                  fontSize={11}
-                  fill="var(--muted-foreground)"
-                >
-                  {point.label}
-                </text>
-                <text
-                  x={center}
-                  y={baseline + 34}
-                  textAnchor="middle"
-                  fontSize={10}
-                  fill="var(--muted-foreground)"
-                >
-                  {jakartaShortDate(point.date)}
-                </text>
+                {(index % labelStep === 0 || index === points.length - 1) && (
+                  <text
+                    x={center}
+                    y={baseline + 18}
+                    textAnchor="middle"
+                    fontSize={10}
+                    fill="var(--muted-foreground)"
+                  >
+                    {point.label}
+                  </text>
+                )}
               </g>
             )
           })}
@@ -162,9 +187,10 @@ export const StockMovementChart = ({ data, isLoading, isError }: StockMovementCh
             className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-full rounded-[10px] border border-border bg-[var(--card)] px-3 py-2 text-xs shadow-lg"
             style={{ left: hover.x, top: Math.max(hover.y - 8, 0) }}
           >
-            <p className="font-medium">{`${hover.label}, ${jakartaShortDate(hover.date)}`}</p>
+            <p className="font-medium">{jakartaShortDate(hover.date)}</p>
             <p className="text-success">In: {hover.stockIn}</p>
             <p className="text-danger">Out: {hover.stockOut}</p>
+            <p className="text-warning">Adjustment: {hover.adjustment}</p>
           </div>
         )}
       </>
@@ -174,8 +200,8 @@ export const StockMovementChart = ({ data, isLoading, isError }: StockMovementCh
   return (
     <div className="rounded-[16px] border border-border bg-[var(--card)] p-6 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-medium">Stock Movement</h3>
-        <div className="flex items-center gap-4 text-xs text-muted-foreground">
+        <h3 className="text-sm font-medium">Stock Movement – {periodLabel}</h3>
+        <div className="flex items-center gap-3 text-xs text-muted-foreground">
           <span className="flex items-center gap-1.5">
             <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ backgroundColor: 'var(--color-success)' }} />
             Stock In
@@ -183,6 +209,10 @@ export const StockMovementChart = ({ data, isLoading, isError }: StockMovementCh
           <span className="flex items-center gap-1.5">
             <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ backgroundColor: 'var(--color-danger)' }} />
             Stock Out
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ backgroundColor: 'var(--color-warning)' }} />
+            Adjustment
           </span>
         </div>
       </div>

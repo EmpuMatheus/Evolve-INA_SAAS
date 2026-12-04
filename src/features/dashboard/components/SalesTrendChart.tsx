@@ -6,12 +6,13 @@ import type { SalesTrendPoint } from '@/features/dashboard/types/dashboard'
 
 interface SalesTrendChartProps {
   data: SalesTrendPoint[] | undefined
+  periodLabel: string
   isLoading: boolean
   isError: boolean
 }
 
 const HEIGHT = 256
-const PAD = { top: 16, right: 12, bottom: 48, left: 56 }
+const PAD = { top: 16, right: 12, bottom: 40, left: 56 }
 
 const formatAxis = (value: number): string => {
   if (value >= 1_000_000) {
@@ -23,9 +24,9 @@ const formatAxis = (value: number): string => {
   return String(Math.round(value))
 }
 
-export const SalesTrendChart = ({ data, isLoading, isError }: SalesTrendChartProps) => {
+export const SalesTrendChart = ({ data, periodLabel, isLoading, isError }: SalesTrendChartProps) => {
   const { ref, width } = useElementWidth()
-  const [hover, setHover] = useState<{ x: number; y: number; label: string; date: string; total: number } | null>(null)
+  const [hover, setHover] = useState<{ x: number; y: number; date: string; total: number } | null>(null)
 
   const points = data ?? []
   const hasData = points.some((point) => point.total > 0)
@@ -34,11 +35,11 @@ export const SalesTrendChart = ({ data, isLoading, isError }: SalesTrendChartPro
     if (isLoading) {
       return (
         <div className="flex h-full items-end gap-3 px-2">
-          {Array.from({ length: 7 }).map((_, index) => (
+          {Array.from({ length: 10 }).map((_, index) => (
             <div
               key={index}
               className="flex-1 animate-pulse rounded-t-[6px] bg-muted"
-              style={{ height: `${30 + (index % 4) * 15}%` }}
+              style={{ height: `${20 + (index % 5) * 14}%` }}
             />
           ))}
         </div>
@@ -55,8 +56,9 @@ export const SalesTrendChart = ({ data, isLoading, isError }: SalesTrendChartPro
 
     if (!hasData) {
       return (
-        <div className="flex h-full items-center justify-center">
+        <div className="flex h-full flex-col items-center justify-center gap-1">
           <p className="text-sm text-muted-foreground">Belum ada transaksi</p>
+          <p className="text-xs text-muted-foreground">{periodLabel}</p>
         </div>
       )
     }
@@ -66,9 +68,9 @@ export const SalesTrendChart = ({ data, isLoading, isError }: SalesTrendChartPro
     const plotWidth = Math.max(chartWidth - PAD.left - PAD.right, 10)
     const plotHeight = HEIGHT - PAD.top - PAD.bottom
     const slot = plotWidth / points.length
-    const barWidth = Math.min(slot * 0.55, 44)
+    const barWidth = Math.min(slot * 0.6, 44)
     const baseline = PAD.top + plotHeight
-
+    const labelStep = Math.max(1, Math.ceil(points.length / 12))
     const gridlines = [0, 0.25, 0.5, 0.75, 1]
 
     return (
@@ -112,7 +114,7 @@ export const SalesTrendChart = ({ data, isLoading, isError }: SalesTrendChartPro
                   y={barHeight > 0 ? barY : baseline}
                   width={barWidth}
                   height={Math.max(barHeight, point.total > 0 ? 2 : 0)}
-                  rx={6}
+                  rx={4}
                   fill="var(--accent)"
                 />
                 <rect
@@ -125,31 +127,23 @@ export const SalesTrendChart = ({ data, isLoading, isError }: SalesTrendChartPro
                     setHover({
                       x: slotX + slot / 2,
                       y: barHeight > 0 ? barY : baseline,
-                      label: point.label,
                       date: point.date,
                       total: point.total,
                     })
                   }
                   onMouseLeave={() => setHover(null)}
                 />
-                <text
-                  x={slotX + slot / 2}
-                  y={baseline + 18}
-                  textAnchor="middle"
-                  fontSize={11}
-                  fill="var(--muted-foreground)"
-                >
-                  {point.label}
-                </text>
-                <text
-                  x={slotX + slot / 2}
-                  y={baseline + 34}
-                  textAnchor="middle"
-                  fontSize={10}
-                  fill="var(--muted-foreground)"
-                >
-                  {jakartaShortDate(point.date)}
-                </text>
+                {(index % labelStep === 0 || index === points.length - 1) && (
+                  <text
+                    x={slotX + slot / 2}
+                    y={baseline + 18}
+                    textAnchor="middle"
+                    fontSize={10}
+                    fill="var(--muted-foreground)"
+                  >
+                    {point.label}
+                  </text>
+                )}
               </g>
             )
           })}
@@ -160,7 +154,7 @@ export const SalesTrendChart = ({ data, isLoading, isError }: SalesTrendChartPro
             className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-full rounded-[10px] border border-border bg-[var(--card)] px-3 py-2 text-xs shadow-lg"
             style={{ left: hover.x, top: Math.max(hover.y - 8, 0) }}
           >
-            <p className="font-medium">{`${hover.label}, ${jakartaShortDate(hover.date)}`}</p>
+            <p className="font-medium">{jakartaShortDate(hover.date)}</p>
             <p className="text-accent">{formatPrice(hover.total)}</p>
           </div>
         )}
@@ -170,7 +164,7 @@ export const SalesTrendChart = ({ data, isLoading, isError }: SalesTrendChartPro
 
   return (
     <div className="rounded-[16px] border border-border bg-[var(--card)] p-6 shadow-sm">
-      <h3 className="text-sm font-medium">Sales Trend</h3>
+      <h3 className="text-sm font-medium">Sales Trend – {periodLabel}</h3>
       <div ref={ref} className="relative mt-4 w-full overflow-hidden" style={{ height: HEIGHT }}>
         {renderBody()}
       </div>
