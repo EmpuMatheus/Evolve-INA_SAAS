@@ -1,0 +1,922 @@
+================================================================================
+  SPRINT 5 QA REPORT — Evolve.ina POS (Inventory Module)
+  Tanggal: 22 Juli 2026
+  QA Engineer: Senior QA / Software Architect
+================================================================================
+
+  SCORE:  31 / 100
+  VERDICT:  NOT READY
+
+================================================================================
+  RINGKASAN EKSEKUTIF
+================================================================================
+
+Sprint 5 (Inventory Module) TIDAK LAYAK masuk ke Sprint 6 (POS) sebelum seluruh
+14 Critical, 13 High, 16 Medium, dan 14 Low issues diperbaiki.
+
+Masalah utama:
+  - Security: RLS bypass via SECURITY DEFINER RPC tanpa role check
+  - Security: Privilege escalation (Admin bisa buat Cashier jadi Owner)
+  - Security: Audit trail bisa dipalsukan (activity_logs INSERT wide open)
+  - Data Integrity: Stok adjustment selalu tercatat sebagai 'ADJUSTMENT'
+  - Data Integrity: Variant baru tidak muncul di Inventory (no inventory record)
+  - Data Integrity: Orphaned inventory record saat variant di-soft-delete
+  - SKU System: Race condition + global sequence menyebabkan collision
+  - Print: Tidak ada error handling, browser crash dengan 100 QR concurrent
+  - TypeScript: Phantom columns, missing columns, tidak sync dengan schema.sql
+  - Performance: No server pagination, N+1 queries
+
+
+================================================================================
+  RINCIAN TEMUAN
+================================================================================
+
+
+=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+  🔴 CRITICAL (14)
+=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+
+----------------------------------------------------------------------
+C1 — Phantom Columns di TypeScript Types
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Database / Types
+  File       : src/types/supabase.ts
+  Line       : 13, 31
+  Issue      : `password_hash` ada di User interface tapi tidak ada di
+               schema.sql. `brand` ada di Product interface tapi tidak ada
+               di schema.sql.
+  Impact     : Type mismatch menyebabkan runtime error. `password_hash`
+               memberi false sense of security (password tidak pernah
+               disimpan di public.users).
+  Recommendation: Hapus `password_hash` dan `brand` dari type definitions.
+
+----------------------------------------------------------------------
+C2 — Missing Columns di TypeScript Types
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Database / Types
+  File       : src/types/supabase.ts
+  Line       : 19-24, 51-59, 26-35
+  Issue      : `category_code` tidak ada di Category, `vendor_code` tidak
+               ada di Vendor, `vendor_id` tidak ada di Product. `deleted_at`
+               hilang dari SEMUA interface. `updated_at` hilang dari hampir
+               semua interface.
+  Impact     : Query referencing columns ini gagal type-check.
+  Recommendation: Sync semua tipe dengan actual schema.sql.
+
+----------------------------------------------------------------------
+C3 — Transaction Type Hardcoded di Stock Adjustment
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Backend / Inventory
+  File       : src/features/inventory/components/StockAdjustmentModal.tsx
+  Line       : 71
+  Issue      : `transaction_type: 'ADJUSTMENT'` hardcoded selalu terkirim
+               ke RPC meskipun user memilih mode "Stok Keluar" (STOCK_OUT).
+  Impact     : Semua transaksi stok keluar tercatat sebagai adjustment.
+               History dan laporan menjadi tidak akurat.
+  Recommendation: Gunakan `confirmData.mode` sebagai transaction_type.
+
+----------------------------------------------------------------------
+C4 — updateBarcode & updateMinimumStock Skip Auth Check
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Backend / Inventory
+  File       : src/features/inventory/services/inventory.service.ts
+  Line       : 279-295
+  Issue      : `updateBarcode` dan `updateMinimumStock` tidak memanggil
+               `supabase.auth.getUser()` seperti method `adjustStock` dan
+               `stockIn`. Tidak ada verifikasi user terautentikasi.
+  Impact     : Jika RLS misconfigured, siapa pun bisa update barcode
+               dan minimum stock. Cashier bisa bypass client-side guard.
+  Recommendation: Tambahkan `supabase.auth.getUser()` guard di kedua method.
+
+----------------------------------------------------------------------
+C5 — No Validation on minStock (NaN/Negative to Server)
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Frontend / Inventory
+  File       : src/features/inventory/pages/InventoryDetail.tsx
+  Line       : 112-115
+  Issue      : `Input type="number"` tanpa `min` constraint.
+               `Number(e.target.value)` return NaN untuk empty input,
+               yang dikirim ke mutation tanpa validasi.
+  Impact     : Minimum stock jadi negatif atau NaN. Logic stock status
+               (`quantity <= minimum_stock`) jadi kacau.
+  Recommendation: Tambah `min={0}` di input + validasi `>= 0` sebelum
+               mutateAsync.
+
+----------------------------------------------------------------------
+C6 — No Error Handling in handlePrint (Single Print)
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Print / QR
+  File       : src/features/inventory/components/InventoryItemsSection.tsx
+  Line       : 104-113
+  Issue      : `handlePrint` async function tidak punya try/catch.
+               Jika QR generation atau PDF generation gagal, Promise
+               rejection tidak tertangani.
+  Impact     : Gagal print diam-diam. User tidak mendapat feedback error.
+  Recommendation: Wrap dalam try/catch + toast error.
+
+----------------------------------------------------------------------
+C7 — No Catch Block in handlePrintAll (Batch Print)
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Print / QR
+  File       : src/features/inventory/components/InventoryItemsSection.tsx
+  Line       : 115-130
+  Issue      : `try/finally` pattern tanpa `catch` block. Error
+               propagation tidak tertangani.
+  Impact     : Error swallowed. User melihat loading spinner berhenti
+               tapi tidak ada feedback (print tidak terjadi).
+  Recommendation: Tambah catch block + toast error.
+
+----------------------------------------------------------------------
+C8 — Privilege Escalation via RLS Policy
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Security / Database
+  File       : schema.sql
+  Line       : 870-881
+  Issue      : Policy `users_update_admin_cashier`. `USING` clause
+               membatasi ke Cashier rows, tapi `WITH CHECK` hanya
+               verifikasi caller adalah admin/owner — tidak validasi
+               role_id baru. Admin bisa mengubah Cashier jadi Owner.
+  Impact     : Privilege escalation langsung. Admin bisa menjadi
+               super-admin tanpa perlu persetujuan Owner.
+  Recommendation: Tambah `WITH CHECK` yang juga validasi bahwa role_id
+               baru masih mengarah ke role 'Cashier'. Atau buat policy
+               terpisah untuk Admin vs Owner.
+
+----------------------------------------------------------------------
+C9 — SECURITY DEFINER RPC Tanpa Role Check
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Security / RPC
+  File       : schema.sql
+  Line       : 52-108, 335-414
+  Issue      : `adjust_inventory` dan `stock_in` adalah SECURITY DEFINER
+               (bypass RLS). Tidak ada `is_admin_or_owner()` check di
+               dalam function body.
+  Impact     : Cashier bisa panggil RPC langsung dari browser console
+               atau script dan manipulasi inventory tanpa restriction.
+  Recommendation: Tambahkan di awal kedua function:
+               IF NOT is_admin_or_owner() THEN
+                 RAISE EXCEPTION 'Permission denied';
+               END IF;
+
+----------------------------------------------------------------------
+C10 — Wide-open INSERT di Sales / Sale Items / Payments
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Security / Database
+  File       : schema.sql
+  Line       : 992-993, 1008-1009, 1018-1019
+  Issue      : `WITH CHECK (TRUE)` untuk INSERT sales, sale_items,
+               payments. Tidak ada constraint yang mengikat `cashier_id`
+               ke authenticated user.
+  Impact     : Cashier bisa membuat transaksi dengan `cashier_id`指向
+               user lain, amount berapa pun, tanpa restriction.
+  Recommendation: Untuk Cashier, tambah `WITH CHECK (auth.uid() = cashier_id)`.
+               Buat policy terpisah untuk Admin/Owner.
+
+----------------------------------------------------------------------
+C11 — No Inventory Record on Variant Creation
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Data Flow / Products → Inventory
+  File       : src/features/product-variants/services/productVariant.service.ts
+               dan src/features/products/services/product.service.ts
+  Line       : — (kedua service)
+  Issue      : Baik `createProduct` (dengan embedded variants) maupun
+               `createProductVariant` tidak membuat row di tabel
+               `inventory`. Schema butuh `inventory.variant_id` sebagai FK.
+  Impact     : Variant baru TIDAK MUNCUL di Inventory Dashboard karena
+               query menggunakan `product_variants!inner`. Query detail
+               throw "no rows returned".
+  Recommendation: Tambah INSERT ke inventory setelah variant INSERT
+               berhasil (qty: 0, transaction_type: 'OPENING').
+
+----------------------------------------------------------------------
+C12 — Orphaned Inventory on Variant Soft-Delete
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Data Flow / Inventory
+  File       : src/features/product-variants/services/productVariant.service.ts
+  Line       : 81-88
+  Issue      : `deleteProductVariant` set `deleted_at` di variant tapi
+               TIDAK soft-delete row terkait di tabel `inventory`.
+  Impact     : Inventory record orphan. Jika variant di-restore,
+               inventory stale. Query inventory tidak return data ini
+               (karena variant deleted_at IS NOT NULL).
+  Recommendation: Tambah update `deleted_at` di inventory WHERE
+               variant_id = id.
+
+----------------------------------------------------------------------
+C13 — Global SKU Sequence (Not Per Category-Vendor)
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Data Flow / SKU Generation
+  File       : src/lib/generateSku.ts
+  Line       : 22
+  Issue      : Query `LIKE '%-%-_____'` mencari last SKU GLOBAL tanpa
+               filter category_code dan vendor_code. Sequence number
+               collision antar kombinasi category-vendor berbeda.
+  Impact     : SKU `EL-SNS-00001` dan `FD-ABC-00002` cause next SKU
+               untuk kombinasi APAPUN jadi `*-*-00003`. Sequence
+               loncat tidak karuan.
+  Recommendation: Filter dengan `LIKE '{categoryCode}-{vendorCode}-_____'`.
+
+----------------------------------------------------------------------
+C14 — Race Condition di SKU Generation
+----------------------------------------------------------------------
+  Severity   : Critical
+  Module     : Data Flow / SKU Generation
+  File       : src/lib/generateSku.ts
+  Line       : 14-45
+  Issue      : Pattern "query max + increment" tanpa locking. Dua
+               request concurrent bisa read `last_number` yang sama
+               dan generate SKU dengan nomor yang identik.
+  Impact     : UNIQUE constraint violation di database. Code comment
+               (line 5-13) sudah acknowledge issue ini.
+  Recommendation: Gunakan SEQUENCE PostgreSQL atau atomic counter
+               seperti `qr_sequences`. Tambah retry logic (2-3 attempt).
+
+
+=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+  🟠 HIGH (13)
+=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+
+----------------------------------------------------------------------
+H1 — Duplicate Mapping Logic di Service
+----------------------------------------------------------------------
+  Severity   : High
+  Module     : Code Quality
+  File       : src/features/inventory/services/inventory.service.ts
+  Line       : 22-51 vs 141-198
+  Issue      : `mapInventoryRow` dan `getInventoryDetail` punya pattern
+               identik untuk extract `v`, `prod`, `cat`, `ven`.
+  Impact     : Setiap perubahan mapping harus di dua tempat. Risk of
+               inconsistency.
+  Recommendation: Extract shared `mapDetailRow` / `mapListRow` utility.
+
+----------------------------------------------------------------------
+H2 — 100 Concurrent QR Generations (Browser Freeze)
+----------------------------------------------------------------------
+  Severity   : High
+  Module     : Performance / Print
+  File       : src/features/inventory/components/InventoryItemsSection.tsx
+  Line       : 119-125
+  Issue      : `Promise.all(items.map(async ...))` untuk 100 QR codes.
+               Browser limit concurrent canvas operations (6-16).
+  Impact     : Browser tab freezing/crash. Canvas queue overflow.
+               Potential OOM.
+  Recommendation: Batch QR generation dalam chunks 5-10 items.
+
+----------------------------------------------------------------------
+H3 — Massive PDF dengan 100 Embedded 300px PNGs
+----------------------------------------------------------------------
+  Severity   : High
+  Module     : Performance / Print
+  File       : src/features/inventory/components/InventoryItemsSection.tsx
+  Line       : 28-98
+  Issue      : Masing-masing QR code adalah 300px PNG data URL.
+               100 item menghasilkan PDF ~5-10MB via base64.
+  Impact     : Low-memory device crash. Open data URL di new tab gagal.
+  Recommendation: Kurangi QR resolution ke 150px, atau gunakan format
+               lebih compact.
+
+----------------------------------------------------------------------
+H4 — Cache Invalidation Gaps
+----------------------------------------------------------------------
+  Severity   : High
+  Module     : TanStack Query / Cache
+  File       : useStockAdjustment.ts, useUpdateBarcode.ts,
+               useUpdateMinimumStock.ts
+  Line       : 12
+  Issue      : Mutation hooks hanya invalidate `['inventory']`. Detail
+               query key `['inventory', 'detail', variantId` dan
+               `['inventory-items', variantId]` tidak di-invalidate.
+  Impact     : Dashboard list stale setelah mutation di detail page.
+               User harus manual refresh.
+  Recommendation: Setiap mutation harus invalidate semua affected keys.
+
+----------------------------------------------------------------------
+H5 — All Inventory Data Fetched Client-Side (No Server Pagination)
+----------------------------------------------------------------------
+  Severity   : High
+  Module     : Performance
+  File       : src/features/inventory/pages/InventoryDashboard.tsx
+  Line       : 49-65
+  Issue      : Semua inventory di-fetch tanpa server pagination.
+               Search, filter, pagination dilakukan client-side.
+  Impact     : Slow initial load dengan 1000+ variants. Memory pressure.
+  Recommendation: Pindah search, filter, pagination ke Supabase query
+               (.textSearch(), .eq(), .range()).
+
+----------------------------------------------------------------------
+H6 — StockInModal Tidak Reset on Error
+----------------------------------------------------------------------
+  Severity   : High
+  Module     : UX
+  File       : src/features/inventory/components/StockInModal.tsx
+  Line       : 84-101
+  Issue      : Jika `mutateAsync` throw, `reset()`, `setSelected(null)`,
+               `setSearchQuery('')`, `onClose()` tidak dieksekusi.
+  Impact     : Modal tetap filled dengan stale data. User harus close
+               manual. Error toast muncul tapi flow-nya broken.
+  Recommendation: Wrap dalam try/catch. Pindahkan reset & close ke dalam
+               finally block.
+
+----------------------------------------------------------------------
+H7 — activity_logs INSERT Wide Open
+----------------------------------------------------------------------
+  Severity   : High
+  Module     : Security / Audit
+  File       : schema.sql
+  Line       : 1054-1055
+  Issue      : `WITH CHECK (TRUE)` — siapa pun bisa INSERT dengan
+               `user_id` apapun, `module`, `action` apapun.
+  Impact     : Audit trail bisa dipalsukan. Malicious actor bisa
+               plant fake logs atau cover tracks.
+  Recommendation: Hanya izinkan INSERT via SECURITY DEFINER RPC yang
+               auto-populate `user_id` dari `auth.uid()`. Hapus policy
+               direct INSERT.
+
+----------------------------------------------------------------------
+H8 — activity_logs SELECT All Authenticated
+----------------------------------------------------------------------
+  Severity   : High
+  Module     : Security / Data Leak
+  File       : schema.sql
+  Line       : 1051-1052
+  Issue      : `FOR SELECT TO authenticated USING (TRUE)`.
+  Impact     : Cashier bisa lihat semua log Admin: user management,
+               financial operations. Leak operational intelligence.
+  Recommendation: Restrict SELECT ke Admin/Owner only.
+
+----------------------------------------------------------------------
+H9 — No Session Invalidation on Role Change / Deactivation
+----------------------------------------------------------------------
+  Severity   : High
+  Module     : Security / Auth
+  File       : src/hooks/useAuth.tsx
+  Line       : 23-48
+  Issue      : `fetchProfile` hanya berjalan saat INITIAL_SESSION dan
+               login. Jika Admin mengubah role atau deactivate user
+               mid-session, token tetap valid.
+  Impact     : User tetap punya akses penuh sampai page refresh atau
+               token expiry (potentially 1 hour).
+  Recommendation: Periodic session validation (setInterval 5 menit)
+               atau supabase Realtime subscription ke users table.
+
+----------------------------------------------------------------------
+H10 — Unnecessary Product Fetch di EditProductVariantModal
+----------------------------------------------------------------------
+  Severity   : High
+  Module     : Performance
+  File       : src/features/product-variants/components/EditProductVariantModal.tsx
+  Line       : 32-35, 94
+  Issue      : `getProductsForSelect()` dipanggil via useQuery tapi
+               UI hanya menampilkan disabled Input dengan nama produk.
+               Nama produk sudah tersedia di `variant.product_name`.
+  Impact     : Round-trip ke database yang tidak perlu.
+  Recommendation: Hapus useQuery untuk products, ganti line 94 dengan
+               `value={variant.product_name}`.
+
+----------------------------------------------------------------------
+H11 — Missing barcode & size di Variant Types & UI
+----------------------------------------------------------------------
+  Severity   : High
+  Module     : Products / Data Integrity
+  File       : src/features/products/types/Product.ts
+  Line       : 26-34
+  Issue      : `barcode` dan `size` tidak ada di ProductVariantForm,
+               CreateProductVariantInput, UpdateProductVariantInput.
+               Tidak ada input field di Add/Edit modal.
+  Impact     : User tidak bisa set barcode/size saat buat variant.
+               Harus menggunakan fungsi terpisah di Inventory.
+  Recommendation: Tambah ke type definitions, Zod schema, dan UI input.
+
+----------------------------------------------------------------------
+H12 — inventory_items Missing updated_at & deleted_at
+----------------------------------------------------------------------
+  Severity   : High
+  Module     : Database / Schema
+  File       : schema.sql
+  Line       : 288-301
+  Issue      : `inventory_items` tidak punya `updated_at` dan
+               `deleted_at` — inconsistent dengan semua tabel lain.
+  Impact     : Tidak bisa soft-delete inventory items. Tidak bisa
+               track kapan item terakhir diupdate.
+  Recommendation: Tambah `updated_at TIMESTAMPTZ DEFAULT NOW()` dan
+               `deleted_at TIMESTAMPTZ`. Tambah trigger.
+
+----------------------------------------------------------------------
+H13 — Partial Indexes Missing from schema.sql
+----------------------------------------------------------------------
+  Severity   : High
+  Module     : Database / Documentation
+  File       : schema.sql vs supabase/migrations/202607190003_add_indexes.sql
+  Line       : schema.sql:592-637
+  Issue      : 5 partial `deleted_at` indexes (categories, vendors,
+               customers, products, product_variants) ada di migration
+               202607190003 tapi TIDAK ada di schema.sql.
+  Impact     : schema.sql tidak merepresentasikan actual schema state.
+               Infrastruktur-as-code inconsistency.
+  Recommendation: Sync schema.sql dengan semua migration yang sudah
+               diaplikasikan.
+
+
+=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+  🟡 MEDIUM (16)
+=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+
+----------------------------------------------------------------------
+M1 — Dead Code: InventoryRow Interface
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : Code Quality
+  File       : src/features/inventory/types/Inventory.ts
+  Line       : 1-19
+  Issue      : Interface `InventoryRow` diexport tapi tidak pernah
+               diimport atau digunakan.
+  Recommendation: Remove.
+
+----------------------------------------------------------------------
+M2 — Inconsistent Query Key Naming
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : Architecture
+  File       : Multiple hooks
+  Line       : —
+  Issue      : `['inventory']`, `['inventory','detail',variantId]`,
+               `['inventory-items',variantId]`, `['product-variants-for-stock-in']`
+               — kebab-case vs plural vs single.
+  Impact     : Cache invalidation error-prone (seperti issue H4).
+  Recommendation: `['inventory']` / `['inventory',variantId]` /
+               `['inventory',variantId,'items']` / `['product-variants']`.
+
+----------------------------------------------------------------------
+M3 — product_name? Seharusnya Required
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : Types
+  File       : src/features/inventory/types/Inventory.ts
+  Line       : 84
+  Issue      : `product_name?: string` marked optional, tapi service
+               selalu set value-nya. Consumer tidak handle undefined case.
+  Recommendation: Jadikan `product_name: string`.
+
+----------------------------------------------------------------------
+M4 — formatPrice Inside Component Breaks Memoization
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : Performance
+  File       : src/features/inventory/components/InventoryItemsSection.tsx
+  Line       : 132-133
+  Issue      : `formatPrice` didefinisikan di dalam component function.
+               `handlePrint` dan `handlePrintAll` yang pakai useCallback
+               tergantung pada non-memoized function ini.
+  Impact     : useCallback menjadi useless.
+  Recommendation: Move `formatPrice` ke luar component.
+
+----------------------------------------------------------------------
+M5 — Type Assertion Hack untuk qty Default
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : Code Quality
+  File       : src/features/inventory/components/StockInModal.tsx
+  Line       : 64
+  Issue      : `qty: undefined as unknown as number` — hides real type
+               mismatch. Jika form disubmit tanpa sentuh qty, undefined
+               bisa lolos.
+  Recommendation: Gunakan `valueAsNumber: true` dengan proper default (0)
+               dan validasi `z.number().positive()`.
+
+----------------------------------------------------------------------
+M6 — Swedish Locale untuk Date Formatting
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : Code Quality
+  File       : src/features/inventory/components/StockInModal.tsx
+  Line       : 67, 104
+  Issue      : `new Date().toLocaleDateString('sv-SE')` return YYYY-MM-DD
+               secara kebetulan. Non-obvious dan brittle.
+  Recommendation: Gunakan `new Date().toISOString().split('T')[0]`.
+
+----------------------------------------------------------------------
+M7 — Popup Blocker Breaks Printing
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : UX / Print
+  File       : src/features/inventory/components/InventoryItemsSection.tsx
+  Line       : 97
+  Issue      : `pdf.output('dataurlnewwindow')` internally panggil
+               `window.open()`. Jika browser block popup, tidak terjadi
+               apa-apa. Tidak ada fallback.
+  Recommendation: Tambah fallback link "Click here if PDF doesn't open".
+               Bisa deteksi apakah window tertutup/null.
+
+----------------------------------------------------------------------
+M8 — No Duplicate-Print Guard on Single Item Buttons
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : UX / Print
+  File       : src/features/inventory/components/InventoryItemsSection.tsx
+  Line       : 194
+  Issue      : Single-item "Cetak" button tidak punya loading state dan
+               tidak di-disable saat printing.
+  Impact     : Rapid clicking membuka multiple windows/tabs.
+  Recommendation: Tambah `isPrinting` guard + disable button.
+
+----------------------------------------------------------------------
+M9 — Migration Gap: 202607190006 Missing
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : Database / Migrations
+  File       : supabase/migrations/
+  Line       : —
+  Issue      : Sequence loncat dari `202607190005` ke `202607190007`.
+               Migration `202607190006` tidak ada.
+  Impact     : Mungkin ada migration yang hilang atau terhapus.
+  Recommendation: Investigate. Jika tidak ada yang hilang, tambah
+               placeholder atau renumber.
+
+----------------------------------------------------------------------
+M10 — Duplicate Migrations 008 dan 200001
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : Database / Migrations
+  File       : supabase/migrations/
+  Line       : 202607190008 vs 202607200001
+  Issue      : Kedua file secara fungsional identik (buat qr_sequences,
+               next_qr_seq, stock_in).
+  Impact     : Confusing untuk maintenance. Jika di-apply ke fresh DB,
+               CREATE OR REPLACE bersifat idempotent, tapi masking issue.
+  Recommendation: Keep only fix migration (202607200001). Remove
+               202607190008 atau beri marker "superseded".
+
+----------------------------------------------------------------------
+M11 — inventory_items FK Missing ON DELETE Clause
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : Database / Referential Integrity
+  File       : schema.sql
+  Line       : 289-290
+  Issue      : `inventory_id UUID REFERENCES public.inventory(id)` dan
+               `product_variant_id` — tidak ada ON DELETE clause.
+               Defaults ke NO ACTION.
+  Impact     : Tidak konsisten dengan tabel lain yang explicit ON DELETE.
+  Recommendation: Tambah `ON DELETE RESTRICT`.
+
+----------------------------------------------------------------------
+M12 — localStorage Token Storage
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : Security
+  File       : src/lib/supabase.ts
+  Line       : 10
+  Issue      : `createClient` default ke localStorage untuk session.
+               XSS vulnerability = session theft.
+  Recommendation: Konfigurasi dengan `sessionStorage` atau httpOnly
+               cookies dengan PKCE flow.
+
+----------------------------------------------------------------------
+M13 — Error Messages Leak Internal State
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : Security / RPC
+  File       : schema.sql
+  Line       : 85-86
+  Issue      : `RAISE EXCEPTION 'Insufficient stock for variant %: current
+               %, change %', p_variant_id, v_current_qty, p_qty_change`
+               — leak `current_qty` ke client.
+  Recommendation: Gunakan generic error message. Log detail ke internal
+               table.
+
+----------------------------------------------------------------------
+M14 — N+1 Query untuk Variant Updates
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : Performance
+  File       : src/features/products/services/product.service.ts
+  Line       : 169-183
+  Issue      : Update variants satu-per-satu dalam `for...of` loop.
+               10 variants = 10 round-trips.
+  Recommendation: Batch dengan Promise.all atau upsert.
+
+----------------------------------------------------------------------
+M15 — SKU Preview Menampilkan XXXXX
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : UX
+  File       : src/features/products/components/AddProductModal.tsx
+  Line       : 222
+  Issue      : Preview SKU menampilkan `{skuPrefix}XXXXX`. Tidak ada
+               indikasi nomor urut yang sebenarnya.
+  Recommendation: Panggil generateSkus untuk peek, atau clear label
+               dengan "Auto-generated" message.
+
+----------------------------------------------------------------------
+M16 — Type Mismatch: inventory_items.sku TEXT vs product_variants.sku VARCHAR(100)
+----------------------------------------------------------------------
+  Severity   : Medium
+  Module     : Database / Schema
+  File       : schema.sql
+  Line       : 292 vs 221
+  Issue      : `inventory_items.sku` adalah TEXT (unlimited), sementara
+               source `product_variants.sku` adalah VARCHAR(100).
+  Impact     : Bisa insert SKU > 100 characters di inventory_items yang
+               tidak akan match dengan PK di product_variants.
+  Recommendation: Konsistenkan: `inventory_items.sku VARCHAR(100)`.
+
+
+=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+  🔵 LOW (14)
+=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+
+----------------------------------------------------------------------
+L1 — Magic Numbers untuk Skeleton Counts
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : Code Quality
+  File       : InventoryDashboard.tsx:88, InventoryDetail.tsx:45
+  Issue      : `Array.from({ length: 8 })`, `Array.from({ length: 5 })`.
+  Recommendation: Extract constants (SKELETON_ROW_COUNT).
+
+----------------------------------------------------------------------
+L2 — Record<string, string> untuk Status Badge
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : Types
+  File       : InventoryItemsSection.tsx:13-18
+  Issue      : `const statusBadge: Record<string, string>`. Tidak
+               type-safe terhadap InventoryItemType['status'].
+  Recommendation: Gunakan `Record<InventoryItemType['status'], string>`.
+
+----------------------------------------------------------------------
+L3 — Large Components > 200 Lines
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : Architecture
+  File       : Multiple
+  Issue      : StockInModal (252), InventoryDashboard (292),
+               InventoryDetail (258), StockAdjustmentModal (221).
+  Recommendation: Extract sub-components. Pindahkan PDF generation
+               ke utils/pdf-label.ts.
+
+----------------------------------------------------------------------
+L4 — Price Baseline Offset Approximate
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : Print / PDF
+  File       : InventoryItemsSection.tsx:94
+  Issue      : `priceSize * 0.25` untuk baseline offset. Approximate.
+  Recommendation: Gunakan `(priceSize * 0.3528) * 0.8` untuk correct
+               cap-height to baseline distance.
+
+----------------------------------------------------------------------
+L5 — Fixed nlh Tidak Match Actual Font Height
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : Print / PDF
+  File       : InventoryItemsSection.tsx:88
+  Issue      : Fixed line height `nlh = 3mm` untuk 8pt font. Actual
+               line height ~2.82mm. Block height overestimate.
+  Recommendation: Hitung nlh dari fontSize.
+
+----------------------------------------------------------------------
+L6 — Irregular Migration Filename
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : Database / Migration
+  File       : supabase/migrations/20260719_add_vendor_id_to_products.sql
+  Issue      : Tidak mengikuti pattern YYYYMMDDNNN.
+  Recommendation: Rename ke format yang konsisten.
+
+----------------------------------------------------------------------
+L7 — inventory Table Tidak Punya INSERT/DELETE Policy
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : RLS
+  File       : schema.sql:949-953
+  Issue      : Tidak ada INSERT/DELETE policy (intentional via RPCs,
+               tapi tidak didokumentasi).
+  Recommendation: Tambah komentar atau INSERT policy untuk admin/owner.
+
+----------------------------------------------------------------------
+L8 — sale_items & payments Missing UPDATE Policy
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : RLS
+  File       : schema.sql:1004-1022
+  Issue      : Hanya SELECT, INSERT, DELETE. Tidak ada UPDATE policy.
+  Recommendation: Tambah UPDATE policy untuk admin/owner jika perlu.
+
+----------------------------------------------------------------------
+L9 — STOCK_OUT Enum Ditambah lalu Dihapus
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : Database / Migration
+  File       : 202607190004 vs 202607190005
+  Issue      : Migration 004 tambah STOCK_OUT ke enum, lalu 005 rebuild
+               total enum tanpa STOCK_OUT.
+  Recommendation: Merge migration 004 dan 005.
+
+----------------------------------------------------------------------
+L10 — No Skeleton Loading untuk Variant Search di StockInModal
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : UX
+  File       : StockInModal.tsx
+  Issue      : Tidak ada skeleton loading indicator saat variant list
+               masih loading.
+  Recommendation: Tampilkan skeleton untuk dropdown pencarian.
+
+----------------------------------------------------------------------
+L11 — No Empty State Illustration
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : UX
+  File       : InventoryDashboard.tsx
+  Issue      : Tidak ada ilustrasi atau desain khusus untuk empty state.
+  Recommendation: Tambah ilustrasi empty state.
+
+----------------------------------------------------------------------
+L12 — Accessibility Issues
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : UX / Accessibility
+  File       : Multiple
+  Issue      : Search inputs tidak punya aria-label. Keyboard navigation
+               belum optimal.
+  Recommendation: Tambah aria-label, pastikan semua interactive element
+               accessible via keyboard.
+
+----------------------------------------------------------------------
+L13 — No Rate Limiting / Brute Force Protection
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : Security
+  File       : useAuth.tsx:91-102
+  Issue      : `supabase.auth.signInWithPassword` langsung dipanggil.
+               Tidak ada exponential backoff atau CAPTCHA.
+  Recommendation: Tambah exponential backoff client-side.
+
+----------------------------------------------------------------------
+L14 — No Auto-Print Trigger
+----------------------------------------------------------------------
+  Severity   : Low
+  Module     : UX / Print
+  File       : InventoryItemsSection.tsx:97
+  Issue      : PDF terbuka di new tab/tab baru tapi tidak trigger print
+               dialog. User harus Ctrl+P manual.
+  Recommendation: Tambah `pdf.autoPrint()` sebelum `output()`.
+
+
+================================================================================
+  PERFORMANCE SCAN
+================================================================================
+
+  Issue                              Severity   Location
+  ------------------------------------------------------------------
+  N+1 query variant updates          High       product.service.ts:169-183
+  No server pagination               High       InventoryDashboard.tsx:49-65
+  100 concurrent QR canvas ops       High       InventoryItemsSection.tsx:119-125
+  Massive PDF 100x 300px PNGs        High       InventoryItemsSection.tsx:28-98
+  Duplicate mapping logic            High       inventory.service.ts:22-51 vs 141-198
+  Double fetchProfile on mount       Medium     useAuth.tsx:54-89
+  formatPrice inside component       Medium     InventoryItemsSection.tsx:132-133
+  Unnecessary getProductsForSelect   High       EditProductVariantModal.tsx:32-35
+  Cache invalidation gaps            High       All inventory mutation hooks
+  Extra round-trip: 2 queries        Medium     inventory.service.ts:121-198
+
+
+================================================================================
+  SECURITY SCAN
+================================================================================
+
+  Issue                              Severity   Location
+  ------------------------------------------------------------------
+  Privilege escalation (Admin→Owner) Critical   schema.sql:870-881
+  RPC bypass (Cashier → stock_in)    Critical   schema.sql:52-108, 335-414
+  Sales INSERT no cashier constraint Critical   schema.sql:992-1019
+  activity_logs INSERT wide open     High       schema.sql:1054-1055
+  activity_logs SELECT all auth      High       schema.sql:1051-1052
+  No session invalidate on role chg  High       useAuth.tsx:23-48
+  localStorage session token         Medium     src/lib/supabase.ts:10
+  Error messages leak internal state Medium     schema.sql:85-86
+  No rate limiting on login          Low        useAuth.tsx:91-102
+  updateBarcode skip auth check      Critical   inventory.service.ts:279-295
+  updateMinimumStock skip auth check Critical   inventory.service.ts:288-295
+
+
+================================================================================
+  DATABASE REVIEW
+================================================================================
+
+  Issue                              Severity   Location
+  ------------------------------------------------------------------
+  Phantom columns di types           Critical   supabase.ts:13,31
+  Missing columns di types           Critical   supabase.ts (multiple)
+  Missing deleted_at/updated_at      High       supabase.ts, schema.sql:288-301
+  Partial indexes missing from       High       schema.sql:592-637
+  schema.sql
+  inventory_items no updated_at/     High       schema.sql:288-301
+  deleted_at
+  Typediff TEXT vs VARCHAR(100)      Medium     schema.sql:292 vs 221
+  FK inventory_items no ON DELETE    Medium     schema.sql:289-290
+  Migration gap 006                  Medium     Migrations directory
+  Duplicate migrations 008 & 200001  Medium     Migrations directory
+  inventory no INSERT/DELETE policy  Low        schema.sql:949-953
+  sale_items/payments no UPDATE      Low        schema.sql:1004-1022
+  Irregular migration filename       Low        supabase/migrations/
+
+
+================================================================================
+  UX REVIEW
+================================================================================
+
+  Issue                              Severity   Location
+  ------------------------------------------------------------------
+  Print error silent                 Critical   InventoryItemsSection.tsx:104-130
+  StockInModal tidak reset on error  High       StockInModal.tsx:84-101
+  Popup blocker breaks print silent  Medium     InventoryItemsSection.tsx:97
+  No loading state on single print   Medium     InventoryItemsSection.tsx:194
+  SKU preview XXXXX                  Medium     AddProductModal.tsx:222
+  Swedish locale for date            Medium     StockInModal.tsx:67,104
+  No skeleton variant search         Low        StockInModal.tsx
+  No empty state illustration        Low        InventoryDashboard.tsx
+  No aria-label on inputs            Low        Multiple files
+  Bahasa campur English              Low        Multiple files
+  Magic skeleton numbers             Low        Dashboard:88, Detail:45
+
+
+================================================================================
+  ARCHITECTURE REVIEW
+================================================================================
+
+  Issue                              Severity   Location
+  ------------------------------------------------------------------
+  No inventory on variant create     Critical   productVariant.service.ts
+  Orphaned inventory on delete       Critical   productVariant.service.ts:81-88
+  Global SKU sequence                Critical   generateSku.ts:22
+  SKU race condition                 Critical   generateSku.ts:14-45
+  Cache invalidation gaps            High       All mutation hooks
+  Duplicate mapping logic            High       inventory.service.ts
+  Unnecessary product fetch          High       EditProductVariantModal.tsx:32-35
+  Missing barcode/size types         High       Product.ts:26-34
+  Query key naming inconsistent      Medium     Multiple hooks
+  Dead code InventoryRow             Medium     Inventory.ts:1-19
+  Duplicate migrations               Medium     Migrations
+  4 components >200 lines            Low        Inventory components
+  Irregular migration naming         Low        Migration filename
+
+
+================================================================================
+  KESIMPULAN & REKOMENDASI
+================================================================================
+
+  Sprint 5 (Inventory Module) TIDAK SIAP masuk ke Sprint 6 (POS).
+
+  Dengan 14 Critical issues yang mencakup:
+
+    1. Security: RLS bypass, privilege escalation, audit trail forgery,
+       session token leakage
+    2. Data Integrity: Transaction type salah, inventory record tidak
+       dibuat, orphaned records, SKU collision
+    3. UX: Print failure diam-diam, modal tidak reset on error, browser
+       crash saat print 100 QR
+
+  ...modul ini berisiko tinggi menyebabkan data corruption, security
+  breach, dan user frustration jika dipaksa masuk ke Sprint 6.
+
+  10 PRIORITAS UTAMA SEBELUM SPRINT 6:
+
+    #1  Tambah is_admin_or_owner() check di adjust_inventory & stock_in RPC
+        (C9 — Critical)
+    #2  Fix RLS policy users_update_admin_cashier — validasi role_id baru
+        (C8 — Critical)
+    #3  Constrain sales INSERT — enforce auth.uid() = cashier_id
+        (C10 — Critical)
+    #4  Fix transaction_type di StockAdjustmentModal — pakai mode
+        (C3 — Critical)
+    #5  Buat inventory record saat variant dibuat + cleanup saat dihapus
+        (C11 + C12 — Critical)
+    #6  Fix SKU generation: per-cat-vendor sequence + atomic increment
+        (C13 + C14 — Critical)
+    #7  Tambah auth guard + min validation di updateBarcode/minStock
+        (C4 + C5 — Critical)
+    #8  Error handling di handlePrint & handlePrintAll
+        (C6 + C7 — Critical)
+    #9  Refactor duplicate mapping → shared utility
+        (H1 — High)
+    #10 Fix cache invalidation di semua mutation hooks
+        (H4 — High)
+
+================================================================================
+  END OF REPORT
+================================================================================

@@ -1,0 +1,53 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme {
+  --font-sans: 'Inter', sans-serif;
+
+  --color-background: var(--background);
+  --color-primary: #000000;
+  --color-primary-foreground: #ffffff;
+
+  --color-accent: #4f46e5;
+  --color-accent-foreground: #ffffff;
+
+  --color-success: #22c55e;
+  --color-warning: #eab308;
+  --color-danger: #ef4444;
+
+  --radius-button: 12px;
+  --radius-card: 16px;
+  --radius-input: 12px;
+  --radius-modal: 20px;
+}
+
+:root {
+  --background: #ffffff;
+  --bg: #ffffff;
+  --bg-secondary: #f9fafb;
+  --card: #ffffff;
+  --card-foreground: #111827;
+  --muted: #f3f4f6;
+  --muted-foreground: #6b7280;
+  --border: #e5e7eb;
+}
+
+.dark {
+  --background: #030712;
+  --bg: #030712;
+  --bg-secondary: #111827;
+  --card: #1f2937;
+  --card-foreground: #f9fafb;
+  --muted: #374151;
+  --muted-foreground: #9ca3af;
+  --border: #374151;
+}
+
+body {
+  margin: 0;
+  font-family: 'Inter', sans-serif;
+  background-color: var(--bg);
+  color: var(--card-foreground);
+  overflow-x: hidden;
+}

@@ -1,0 +1,257 @@
+/* Receipt preview drawer styles */
+.receipt-drawer-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(2px);
+  z-index: 100;
+}
+
+.receipt-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 420px;
+  max-width: 90vw;
+  background: var(--background);
+  box-shadow: -4px 0 24px rgba(0, 0, 0, 0.15);
+  z-index: 101;
+  display: flex;
+  flex-direction: column;
+}
+
+.receipt-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+  padding: 16px;
+}
+
+.receipt-drawer-header h2 {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.receipt-drawer-content {
+  flex: 1;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.receipt-preview-container {
+  display: flex;
+  justify-content: center;
+}
+
+.receipt-preview {
+  background: white;
+  padding: 16px;
+  width: 58mm;
+  max-width: 58mm;
+  min-width: 58mm;
+  font-family: sans-serif;
+}
+
+.receipt-drawer-footer {
+  border-top: 1px solid var(--border);
+  padding: 16px;
+}
+
+/* Receipt for thermal printer - screen view */
+.receipt {
+  width: 58mm;
+  max-width: 58mm;
+  min-width: 58mm;
+  background: white;
+  padding: 16px;
+  font-family: sans-serif;
+}
+
+/* Receipt content for print */
+.receipt-content {
+  width: 58mm;
+  max-width: 58mm;
+  min-width: 58mm;
+  background: white;
+  padding: 8px;
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+  margin: 0 auto;
+}
+
+/* Print Styles for Receipt - CRITICAL: ONLY PRINT RECEIPT */
+@media print {
+  @page {
+    size: 58mm auto;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    margin: 0;
+    padding: 0;
+    background: white;
+  }
+
+  /* Hide ALL elements by default */
+  body > * {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  /* Show ONLY receipt content */
+  .receipt-content,
+  .receipt-content * {
+    display: block !important;
+    visibility: visible !important;
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 58mm !important;
+    max-width: 58mm !important;
+    min-width: 58mm !important;
+    margin: 0 !important;
+    padding: 8px !important;
+    background: white !important;
+    box-shadow: none !important;
+    border: none !important;
+    page-break-after: always !important;
+  }
+
+  /* Hide drawer, buttons, and UI elements */
+  .receipt-drawer,
+  .receipt-drawer-overlay,
+  .receipt-preview,
+  .receipt-preview * {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  /* Receipt container styles */
+  .receipt,
+  .receipt-content {
+    font-family: 'Courier New', monospace !important;
+    font-size: 10px !important;
+  }
+
+  /* Responsive print width */
+  @media print and (orientation: portrait) {
+    @page {
+      size: 58mm auto;
+      margin: 0;
+      padding: 0;
+    }
+  }
+
+  /* Print quality settings */
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    text-shadow: none !important;
+    color-adjust: exact !important;
+  }
+}
+
+/* Receipt item formatting for thermal printer */
+.receipt-items .item-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 4px;
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+}
+
+.receipt-items .item-name {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.receipt-items .item-qty {
+  width: 40px;
+  text-align: center;
+}
+
+.receipt-items .item-total {
+  text-align: right;
+  font-family: 'Courier New', monospace;
+}
+
+/* Receipt totals section */
+.receipt-totals .total-row {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+}
+
+.receipt-totals .total-row.total {
+  border-top: 1px solid #000;
+  padding-top: 4px;
+  font-weight: bold;
+  font-size: 11px;
+}
+
+/* Receipt payment section */
+.receipt-payment .payment-row {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+}
+
+.receipt-payment .payment-row.change {
+  border-top: 1px solid #000;
+  padding-top: 4px;
+  margin-top: 4px;
+}
+
+/* Receipt footer */
+.receipt-footer {
+  text-align: center;
+  margin-top: 12px;
+  font-family: 'Courier New', monospace;
+  font-size: 9px;
+}
+
+/* Print only receipt - hide everything else */
+.print-only-receipt {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 58mm;
+  height: auto;
+  background: white;
+  padding: 8px;
+  margin: 0;
+  z-index: 9999;
+}
+
+@media print {
+  .print-only-receipt,
+  .print-only-receipt * {
+    visibility: visible !important;
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    margin: 0 !important;
+    padding: 8px !important;
+  }
+}
+
+/* Ensure no horizontal scroll in print */
+@media print {
+  * {
+    overflow-x: hidden !important;
+  }
+}

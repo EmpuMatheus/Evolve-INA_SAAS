@@ -1,0 +1,379 @@
+================================================================================
+  SPRINT 6 DOCUMENT REVIEW
+  Evolve.ina POS Module
+  Tanggal: 23 Juli 2026
+================================================================================
+
+Dokumen yang direview:
+  1. PRD_SPRINT6_POS.md
+  2. DATABASE_SPRINT6.md
+  3. UI_UX_SPRINT6.md
+  4. ARCHITECTURE_SPRINT6.md
+  5. TASKS_SPRINT6.md
+
+================================================================================
+  SKOR DOKUMEN
+================================================================================
+
+  Konsistensi antar dokumen    :  6 / 10  (konflik PRD vs RPC vs UI)
+  Kesiapan implementasi        :  7 / 10  (2 critical bugs di RPC)
+  Business rules coverage      :  8 / 10  (discount/tax perlu detail)
+  Security coverage            :  7 / 10  (tax manipulation, permission belum ada)
+  UI/UX completeness           :  6 / 10  (keyboard shortcuts missing, flow ambigu)
+
+================================================================================
+  RINGKASAN TEMUAN
+================================================================================
+
+  Critical    :  2
+  High        :  5
+  Medium      :  7
+  Low         :  4
+
+  Total       : 18
+
+================================================================================
+  🔴 CRITICAL (2)
+================================================================================
+
+CR-1 — checkout_pos: payment_status selalu "Unpaid"
+────────────────────────────────────────────────────
+  Lokasi     : DATABASE_SPRINT6.md:157-164
+  Issue      : Sale INSERT menggunakan v_payment_total yang saat itu masih 0
+               karena payment loop terjadi SETELAH INSERT. Semua sale akan
+               tercatat sebagai "Unpaid" tanpa peduli jumlah bayar.
+
+  Kode bermasalah:
+    INSERT INTO sales (..., payment_status)
+    VALUES (..., CASE WHEN v_payment_total >= v_grand_total THEN 'Paid'
+                      ELSE 'Unpaid' END)
+    -- v_payment_total masih = 0 di sini!
+    ...
+    -- Payment loop terjadi setelahnya
+    FOR v_payment IN SELECT * FROM jsonb_array_elements(p_payments) LOOP
+      INSERT INTO payments ...
+      v_payment_total := v_payment_total + (v_payment->>'amount')::DECIMAL;
+    END LOOP;
+
+  Dampak     : Setiap transaksi POS akan tercatat sebagai "Unpaid".
+               Laporan keuangan dan payment status salah total.
+
+  Rekomendasi:
+    - Pindahkan INSERT INTO sales SETELAH payment loop selesai, atau
+    - Hitung v_payment_total terlebih dahulu sebelum INSERT:
+      SELECT COALESCE(SUM((value->>'amount')::DECIMAL), 0)
+      INTO v_payment_total
+      FROM jsonb_array_elements(p_payments);
+
+──────────────────────────────────────────────────────────────────────────────
+
+CR-2 — checkout_pos: qty_before inventory transaction salah
+────────────────────────────────────────────────────────────
+  Lokasi     : DATABASE_SPRINT6.md:200-204
+  Issue      : COUNT(*) OVER (PARTITION BY) menghitung JUMLAH ITEM YANG
+               DIBELI, BUKAN stok SEBELUM transaksi.
+
+  Kode bermasalah:
+    SELECT
+      ii.product_variant_id, 'SALE', 'SALE', v_sale_id,
+      COUNT(*) OVER (PARTITION BY ii.product_variant_id) + 0,   -- SALAH!
+      -COUNT(*) OVER (PARTITION BY ii.product_variant_id),
+      0,                                                         -- SALAH!
+
+  Dampak     : Riwayat inventory transaction mencatat qty_before/qty_after
+               yang salah. Contoh: stok sebelumnya 10, terjual 3, maka
+               tercatat: before=3, change=-3, after=0 (padahal harusnya
+               before=10, change=-3, after=7).
+
+  Rekomendasi:
+    - Query actual stock quantity BEFORE update menggunakan FOR UPDATE:
+      SELECT quantity INTO v_qty_before
+      FROM inventory
+      WHERE variant_id = p_variant_id
+      FOR UPDATE;
+    - Gunakan v_qty_before di inventory_transactions INSERT.
+
+================================================================================
+  🟠 HIGH (5)
+================================================================================
+
+H-1 — Diskon amount vs percentage (ambigu)
+───────────────────────────────────────────
+  Lokasi     : PRD_SPRINT6_POS.md:22, DATABASE_SPRINT6.md:103
+  Issue      : p_discount DECIMAL tidak jelas apakah nominal (Rp10.000)
+               atau persentase (10%). Frontend dan backend bisa salah
+               interpretasi.
+
+  Rekomendasi:
+    - Tentukan: diskon dalam NOMINAL (lebih aman untuk audit)
+    - Jika butuh persen, konversi di server berdasarkan subtotal
+    - Dokumentasikan secara eksplisit di PRD dan tipe data
+
+──────────────────────────────────────────────────────────────────────────────
+
+H-2 — Tax dihitung di frontend (security risk)
+───────────────────────────────────────────────
+  Lokasi     : DATABASE_SPRINT6.md:104, PRD_SPRINT6_POS.md:22
+  Issue      : p_tax DECIMAL dikirim dari frontend. Cashier bisa
+               memanipulasi nilai pajak dengan browser console.
+               Tax rate harusnya server-side configuration.
+
+  Rekomendasi:
+    - Simpan tax_rate di tabel store_config
+    - Hitung tax = subtotal * tax_rate / 100 di RPC (server side)
+    - Frontend cukup kirim tax_rate atau biarkan server yang hitung
+    - Owner/Admin bisa ubah tax_rate melalui halaman Settings
+
+──────────────────────────────────────────────────────────────────────────────
+
+H-3 — Permission 'edit'/'delete' untuk POS belum ada di config
+────────────────────────────────────────────────────────────────
+  Lokasi     : ARCHITECTURE_SPRINT6.md:182-183, config/permissions.ts
+  Issue      : Architecture mengacu ke can('POS', 'edit') untuk diskon
+               dan can('POS', 'delete') untuk void, tapi
+               src/config/permissions.ts hanya punya ['view', 'create']
+               untuk POS. Kedua aksi ini tidak terdefinisi.
+
+  Dampak     : usePermission akan return false untuk semua role, sehingga
+               diskon dan void tidak bisa diakses oleh siapa pun.
+
+  Rekomendasi:
+    - Tambah 'edit' dan 'delete' ke POS actions di permissions.ts
+    - Owner: POS: ['view', 'create', 'edit', 'delete']
+    - Admin: POS: ['view', 'create', 'edit']  (tanpa delete = void)
+    - Cashier: POS: ['view', 'create']
+    - Tambahkan task dedicated di TASKS_SPRINT6.md
+
+──────────────────────────────────────────────────────────────────────────────
+
+H-4 — Item selection flow inkonsisten antar dokumen
+────────────────────────────────────────────────────
+  Lokasi     : PRD_SPRINT6_POS.md:10-11, UI_UX_SPRINT6.md:18,
+               DATABASE_SPRINT6.md:167-169
+  Issue      : Tiga dokumen punya asumsi berbeda:
+    - PRD: scan/search → item langsung ke cart (tidak ada item list)
+    - UI: menampilkan "AVAILABLE ITEMS" list
+    - DB: sale_items insert per inventory_item (bukan agregat per variant)
+    - Cart mockup: "Qty: 2" (menunjukkan agregasi per variant)
+
+    Tidak jelas apakah user memilih item INDIVIDU (QR-based) atau
+    VARIANT (qty-based). Ini akan menyebabkan kebingungan saat
+    implementasi komponen cart dan service.
+
+  Rekomendasi:
+    - Tentukan SATU flow. Mengingat Sprint 5 sudah QR-based tracking:
+      --> Scan/search per-item INDIVIDUAL
+      --> Cart TIDAK mengagregasi per variant (setiap QR baris sendiri)
+      --> Hapus AVAILABLE ITEMS list (cukup search + scan)
+      --> sale_items sudah benar dengan 1 row per inventory_item
+    - Update UI_UX mockup untuk mencerminkan flow yang dipilih
+
+──────────────────────────────────────────────────────────────────────────────
+
+H-5 — Receipt printing via browser dialog tidak praktis untuk POS
+─────────────────────────────────────────────────────────────────
+  Lokasi     : ARCHITECTURE_SPRINT6.md:169-174, UI_UX_SPRINT6.md:36
+  Issue      : jsPDF + window.print() membuka print dialog browser.
+               Di lingkungan POS, kasir tidak bisa klik print dialog
+               setiap kali transaksi (lambat, mengganggu flow).
+
+  Rekomendasi:
+    - Implementasi ESC/POS protocol via WebUSB untuk printer thermal
+    - Atau: silent print via iframe + CSS @media print + window.print()
+      di-hidden frame
+    - Atau: generate HTML receipt + browser silent print (Chrome
+      --kiosk-printing flag)
+    - Minimal: buat task dedicated, jangan gabung dengan task checkout
+
+================================================================================
+  🟡 MEDIUM (7)
+================================================================================
+
+M-1 — Void tidak cek double-void
+─────────────────────────────────
+  Lokasi     : DATABASE_SPRINT6.md:228-280
+  Issue      : void_sale tidak memvalidasi apakah sale sudah di-void
+               sebelumnya. Panggilan kedua akan mengembalikan item yang
+               sudah AVAILABLE menjadi AVAILABLE lagi (no-op, tapi
+               misleading dan stock bisa salah jika status item sudah
+               berubah karena transaksi lain).
+
+  Rekomendasi:
+    Tambah di awal void_sale:
+      IF EXISTS (SELECT 1 FROM sales
+                 WHERE id = p_sale_id AND voided_at IS NOT NULL)
+      THEN RAISE EXCEPTION 'Transaksi sudah di-void';
+      END IF;
+
+──────────────────────────────────────────────────────────────────────────────
+
+M-2 — Password confirmation void tidak diimplementasikan di RPC
+────────────────────────────────────────────────────────────────
+  Lokasi     : PRD_SPRINT6_POS.md:97, DATABASE_SPRINT6.md:242-244
+  Issue      : PRD US-POS-05 meminta "Password/admin confirmation"
+               untuk void, tapi RPC hanya cek role tanpa re-auth.
+
+  Dampak     : Jika Cashier meninggalkan terminal terbuka, orang lain
+               bisa void transaksi.
+
+  Rekomendasi:
+    - Minimal: catat di dokumen sebagai gap yang diketahui
+    - Ideal: tambah parameter p_password_hash atau gunakan
+      supabase.auth.getUser() ulang di frontend sebelum void
+
+──────────────────────────────────────────────────────────────────────────────
+
+M-3 — Void tidak invalidate cache pos items
+────────────────────────────────────────────
+  Lokasi     : ARCHITECTURE_SPRINT6.md:133
+  Issue      : Void hanya invalidate ['pos', 'history'] dan ['inventory'],
+               tapi item yang dikembalikan ke AVAILABLE perlu di-refresh
+               di ['pos', 'items'].
+
+  Rekomendasi:
+    Void juga harus invalidate queryKey ['pos', 'items'].
+
+──────────────────────────────────────────────────────────────────────────────
+
+M-4 — Keyboard shortcuts tidak ada di UI/UX
+─────────────────────────────────────────────
+  Lokasi     : UI_UX_SPRINT6.md (tidak ada mention)
+  Issue      : POS adalah high-speed environment. Tanpa shortcut keys,
+               kasir harus mouse-heavy yang memperlambat transaksi.
+
+  Rekomendasi:
+    Tambah tabel shortcut keys:
+      F2        : Bayar / Checkout
+      F3        : Cari barang
+      F4        : Pilih customer
+      F5        : Diskon (Owner/Admin)
+      F8        : Void
+      Escape    : Batal / Tutup modal
+      Enter     : Konfirmasi / Scan submit
+      Numpad+   : Tambah qty
+      Numpad-   : Kurangi qty
+    Tambah task implementasi di TASKS_SPRINT6.md
+
+──────────────────────────────────────────────────────────────────────────────
+
+M-5 — Route Integration di Phase 3 seharusnya Phase 2
+────────────────────────────────────────────────────────
+  Lokasi     : TASKS_SPRINT6.md:243-253
+  Issue      : Task 3.5 (Route Integration) ada di Phase 3 (Checkout),
+               tapi route /pos harus sudah ada SEBELUM komponen POS
+               bisa diakses dan diuji.
+
+  Rekomendasi:
+    Pindahkan Task 3.5 ke Phase 2, setelah Task 2.4 (POS Page Layout).
+
+──────────────────────────────────────────────────────────────────────────────
+
+M-6 — sale_items vs cart: agregasi qty inkonsisten
+───────────────────────────────────────────────────
+  Lokasi     : DATABASE_SPRINT6.md:167-169, UI_UX_SPRINT6.md:77
+  Issue      : Cart bilang "qty agregat per variant" tapi checkout_pos
+               insert SATU ROW per inventory_item dengan qty=1.
+               Jika customer beli 3 item variant sama:
+               - Cart tampilkan 1 baris dengan qty=3
+               - sale_items punya 3 baris (qty=1 masing-masing)
+               - Ini inkonsisten dan membingungkan
+
+  Rekomendasi:
+    - Jika sale_items per-item: cart HARUS per-item (tidak agregat)
+    - Jika cart agregat: checkout_pos harus agregat (1 row qty=N)
+    - Pilih salah satu dan konsisten di semua lapisan
+
+──────────────────────────────────────────────────────────────────────────────
+
+M-7 — Offline/PWA requirement tidak ada di task breakdown
+──────────────────────────────────────────────────────────
+  Lokasi     : PRD_SPRINT6_POS.md:116, TASKS_SPRINT6.md
+  Issue      : PRD mensyaratkan "PWA-ready for offline fallback" tapi
+               tidak ada satupun task yang mencakup implementasi PWA,
+               service worker, IndexedDB cache, atau offline queue.
+
+  Dampak     : Requirement ini tidak akan terpenuhi di Sprint 6.
+
+  Rekomendasi:
+    - Opsi A: Hapus requirement ini dari PRD (terlalu besar untuk S6)
+    - Opsi B: Tambah 1-2 task dedicated untuk PWA basics
+      (manifest, service worker, offline fallback page)
+
+================================================================================
+  🔵 LOW (4)
+================================================================================
+
+L-1 — Void RLS: USING (voided_at IS NULL) bisa menimbulkan confusion
+─────────────────────────────────────────────────────────────────────
+  Lokasi     : DATABASE_SPRINT6.md:311
+  Catatan    : WHERE clause USING dievaluasi berdasarkan row existing
+               (sebelum UPDATE), jadi voided_at IS NULL tetap refer
+               row yang belum di-void. Tapi riskan dan bisa
+               membingungkan developer baru yang tidak familiar
+               dengan perilaku RLS di PostgreSQL.
+
+──────────────────────────────────────────────────────────────────────────────
+
+L-2 — Invoice sequence menggunakan NOW() bisa mismatch dengan transaction_date
+───────────────────────────────────────────────────────────────────────────────
+  Lokasi     : DATABASE_SPRINT6.md:83
+  Issue      : TO_CHAR(NOW(), 'YYYYMMDD') di function. Jika transaksi
+               dimulai pukul 23:59 dan melewati tengah malam, invoice
+               prefix bisa berbeda dengan transaction_date.
+
+  Rekomendasi: Gunakan TO_CHAR(transaction_date, ...) dari parameter.
+
+──────────────────────────────────────────────────────────────────────────────
+
+L-3 — Receipt footer hardcoded
+───────────────────────────────
+  Lokasi     : UI_UX_SPRINT6.md:69-71
+  Issue      : "Barang yang sudah dibeli tidak dapat ditukar kembali."
+               Hardcode di komponen. Seharusnya dari store config.
+
+  Rekomendasi: Simpan di tabel store_config, render dinamis.
+
+──────────────────────────────────────────────────────────────────────────────
+
+L-4 — Task 1.3 migration timestamp sudah sesuai konvensi Sprint 5
+──────────────────────────────────────────────────────────────────
+  Lokasi     : TASKS_SPRINT6.md:46
+  Catatan    : 202607250001 mengikuti pattern YYYYMMDDNNN. ✅
+
+================================================================================
+  REKOMENDASI SEBELUM CODING
+================================================================================
+
+  PRIORITAS 1 — Fix Critical (harus sebelum coding):
+    1. CR-1: Fix payment_status logic di checkout_pos RPC
+    2. CR-2: Fix qty_before/qty_after di inventory_transactions
+
+  PRIORITAS 2 — Clarify sebelum coding:
+    3. H-4: Tentukan item selection flow (QR-based individual vs variant-based)
+    4. H-1: Tentukan diskon nominal vs persen
+    5. H-2: Pindahkan tax calculation ke server
+
+  PRIORITAS 3 — Tambah ke task list:
+    6. H-3: Tambah 'edit'/'delete' ke permissions.ts
+    7. H-5: Task dedicated untuk silent thermal printing
+    8. M-4: Task keyboard shortcuts
+    9. M-5: Pindahkan route task ke Phase 2
+
+================================================================================
+  FINAL VERDICT DOKUMEN
+================================================================================
+
+  Status:  LAYAK DENGAN SYARAT
+
+  Syarat:
+    - Perbaiki CR-1 dan CR-2 sebelum implementasi RPC
+    - Clarify item selection flow (H-4) sebelum coding frontend
+    - Tambah permission actions ke config (H-3) sebelum implementasi
+      fitur diskon/void
+
+  Tanpa ketiga syarat di atas, implementasi akan menemukan blocking
+  issues yang membutuhkan rewrite signifikan di tengah sprint.
+
+================================================================================
+  END OF REVIEW
+================================================================================
