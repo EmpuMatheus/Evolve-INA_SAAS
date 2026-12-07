@@ -6,7 +6,7 @@ import {
   SelectItem,
   SelectTrigger,
 } from '@/components/ui/select'
-import { MONTH_NAMES_ID } from '@/features/dashboard/lib/date'
+import { jakartaNowPeriod, MONTH_NAMES_ID } from '@/features/dashboard/lib/date'
 
 interface DashboardPeriodFilterProps {
   month: number
@@ -25,7 +25,7 @@ export const DashboardPeriodFilter = ({
   onYearChange,
   onReset,
 }: DashboardPeriodFilterProps) => {
-  const currentYear = new Date().getFullYear()
+  const currentYear = jakartaNowPeriod().year
   const years = Array.from({ length: YEAR_SPAN * 2 + 1 }, (_, index) => currentYear + YEAR_SPAN - index)
 
   return (

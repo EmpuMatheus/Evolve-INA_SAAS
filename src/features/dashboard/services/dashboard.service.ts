@@ -73,6 +73,22 @@ interface RawDashboardPeriod {
   paymentMethods: RawPaymentMethod[] | null
 }
 
+interface QueryError {
+  message: string
+  code?: string
+  details?: string | null
+  hint?: string | null
+}
+
+const logQueryError = (scope: string, error: QueryError): void => {
+  console.error(`[dashboard:${scope}]`, {
+    message: error.message,
+    code: error.code,
+    details: error.details,
+    hint: error.hint,
+  })
+}
+
 const first = <T>(value: T | T[] | null | undefined): T | null =>
   Array.isArray(value) ? (value[0] ?? null) : (value ?? null)
 
@@ -93,8 +109,14 @@ export const dashboardService = {
         .is('deleted_at', null),
     ])
 
-    if (productRes.error) throw new Error(productRes.error.message)
-    if (itemsRes.error) throw new Error(itemsRes.error.message)
+    if (productRes.error) {
+      logQueryError('realtime-products', productRes.error)
+      throw new Error(productRes.error.message)
+    }
+    if (itemsRes.error) {
+      logQueryError('realtime-inventory', itemsRes.error)
+      throw new Error(itemsRes.error.message)
+    }
 
     const availableRows = (itemsRes.data ?? []) as unknown as CostRow[]
     const inventoryValue = availableRows.reduce((sum, row) => {
@@ -117,7 +139,10 @@ export const dashboardService = {
       p_end: end.toISOString(),
     })
 
-    if (error) throw new Error(error.message)
+    if (error) {
+      logQueryError('period', error)
+      throw new Error(error.message)
+    }
 
     const row = (data ?? {}) as RawDashboardPeriod
 
@@ -173,7 +198,10 @@ export const dashboardService = {
       `)
       .is('deleted_at', null)
 
-    if (error) throw new Error(error.message)
+    if (error) {
+      logQueryError('low-stock', error)
+      throw new Error(error.message)
+    }
 
     const rows = (data ?? []) as unknown as LowStockRow[]
 

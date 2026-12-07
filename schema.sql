@@ -1596,7 +1596,7 @@ AS $$
       AND it.created_at >= p_start
       AND it.created_at < p_end
       AND NOT (
-        it.transaction_type = 'SALE'
+        it.transaction_type::text = 'SALE'
         AND it.reference_type = 'SALE'
         AND EXISTS (
           SELECT 1 FROM public.sales s
@@ -1607,9 +1607,15 @@ AS $$
   ),
   daily_movement AS (
     SELECT day,
-      COALESCE(SUM(ABS(qty_change)) FILTER (WHERE transaction_type IN ('STOCK_IN', 'OPENING')), 0) AS stock_in,
-      COALESCE(SUM(ABS(qty_change)) FILTER (WHERE transaction_type IN ('SALE', 'STOCK_OUT')), 0) AS stock_out,
-      COALESCE(SUM(ABS(qty_change)) FILTER (WHERE transaction_type IN ('ADJUSTMENT', 'STOCK_OPNAME')), 0) AS adjustment
+      COALESCE(SUM(ABS(qty_change)) FILTER (
+        WHERE transaction_type::text IN ('STOCK_IN', 'OPENING', 'PURCHASE')
+      ), 0) AS stock_in,
+      COALESCE(SUM(ABS(qty_change)) FILTER (
+        WHERE transaction_type::text IN ('SALE', 'STOCK_OUT')
+      ), 0) AS stock_out,
+      COALESCE(SUM(ABS(qty_change)) FILTER (
+        WHERE transaction_type::text IN ('ADJUSTMENT', 'STOCK_OPNAME', 'RETURN', 'TRANSFER')
+      ), 0) AS adjustment
     FROM period_tx
     GROUP BY day
   ),
@@ -1692,4 +1698,5 @@ AS $$
   FROM totals t, trend tr, movement mv, best_selling_json bs, payment_summary_json pm;
 $$;
 
+REVOKE EXECUTE ON FUNCTION public.get_dashboard_period(TIMESTAMPTZ, TIMESTAMPTZ) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_dashboard_period(TIMESTAMPTZ, TIMESTAMPTZ) TO authenticated;
